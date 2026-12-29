@@ -1,0 +1,115 @@
+name: Build joan kernel 4K + GPU 835MHz OC
+
+on:
+  push:
+    paths:
+      - 'dsh_patch_gpu_oc835.py'
+      - '.github/workflows/build-kernel-oc835.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build kernel (4K EDID fix + DSH patches + GPU 835MHz OC)
+        run: |
+          set -e
+          git clone --depth=1 -b lineage-22.2 https://github.com/LineageOS/android_kernel_lge_msm8998.git kernel
+          cd kernel
+          B="https://raw.githubusercontent.com/12yuedf/android_kernel_lge_msm8998/lineage-22.2"
+          curl -fsSL -o /tmp/fix.patch "$B/0001-sde-hdmi-edid-drop-DCI-4K-force-UHD-3840x2160.patch"
+          git apply /tmp/fix.patch
+          for p in dsh_patch.py dsh_patch_nopanic.py dsh_patch_dpidle.py dsh_patch_wlan.py dsh_patch_pld.py; do
+            curl -fsSL -o /tmp/$p "$B/$p"
+            python3 /tmp/$p
+          done
+          python3 ../dsh_patch_gpu_oc835.py
+          echo '--- verify 4K patch ---'
+          grep -n "hdmi_edid_is_dci_4k" drivers/video/fbdev/msm/mdss_hdmi_edid.c | head -3
+          echo '--- verify OC patch ---'
+          grep -n "835000000" drivers/clk/msm/clock-gpu-8998.c
+          grep -n "1670000500" drivers/clk/msm/clock-gpu-8998.c
+          grep -n "835000000" arch/arm/boot/dts/qcom/msm8998-v2.dtsi
+          echo '--- build ---'
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python-is-python3 gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi g++-arm-linux-gnueabi clang
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CC=clang
+          export REAL_CC=clang
+          sed -i 's/KBUILD_CFLAGS\t+= -Werror/KBUILD_CFLAGS += -Wno-error/' Makefile
+          find . -name Makefile -not -path './.git/*' -exec sed -i 's/ccflags-y\s*+=\s*-Werror$/ccflags-y += -Wno-error/; s/ -Werror=/ -Wno-error=/g' {} +
+          make O=out lineageos_joan_defconfig
+          make O=out -j"$(nproc)" Image.gz-dtb KCFLAGS="-Wno-error" CONFIG_WERROR=n
+          mkdir -p out/final
+          cp out/arch/arm64/boot/Image.gz-dtb out/final/Image.gz-dtb
+          curl -fsSL -o /tmp/boot.img "https://raw.githubusercontent.com/12yuedf/android_kernel_lge_msm8998/lineage-22.2/boot.img"
+          ls -lh /tmp/boot.img
+          python3 - /tmp/boot.img out/final/Image.gz-dtb out/final/boot.img <<'PYEOF'
+          import struct, sys
+          boot_src, kernel_src, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          data = open(boot_src, 'rb').read()
+          assert data[:8] == b'ANDROID!', 'ERROR: not an Android boot image'
+          def u32(o):
+              return struct.unpack_from('<I', data, o)[0]
+          page_size = u32(36)
+          header_version = u32(52)
+          if header_version in (1, 2, 3, 4):
+              sys.exit('ERROR: header_version %d not supported' % header_version)
+          header_size = 1616
+          id_off = 560
+          kernel_size = u32(8)
+          ramdisk_size = u32(16)
+          second_size = u32(24)
+          def pad(n):
+              return ((n + page_size - 1) // page_size) * page_size
+          pos = page_size
+          kernel = data[pos:pos + kernel_size]; pos += pad(kernel_size)
+          ramdisk = data[pos:pos + ramdisk_size]; pos += pad(ramdisk_size)
+          second = data[pos:pos + second_size] if second_size else b''
+          new_kernel = open(kernel_src, 'rb').read()
+          out = bytearray(page_size)
+          out[:header_size] = data[:header_size]
+          struct.pack_into('<I', out, 8, len(new_kernel))
+          out[id_off:id_off + 32] = b'\x00' * 32
+          out += new_kernel
+          out += b'\x00' * (pad(len(new_kernel)) - len(new_kernel))
+          out += ramdisk
+          out += b'\x00' * (pad(len(ramdisk)) - len(ramdisk))
+          if second:
+              out += second
+              out += b'\x00' * (pad(len(second)) - len(second))
+          open(out_path, 'wb').write(bytes(out))
+          print('WROTE %s (%d bytes)' % (out_path, len(out)))
+          PYEOF
+          ls -lh out/final/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: joan-4k-oc835
+          path: |
+            kernel/out/final/Image.gz-dtb
+            kernel/out/final/boot.img
+          if-no-files-found: warn
+
+      - name: Publish boot.img to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: oc835-${{ github.run_number }}
+          name: joan 4K + GPU 835MHz (run ${{ github.run_number }})
+          body: |
+            - 4K EDID fix: drop DCI 4K, force UHD 3840x2160 (standard 4K)
+            - DSH patches: idle-pc / nopanic / dp-idle / wlan / pld (same as pldfix)
+            - GPU OC: gfx3d_clk_src 835MHz (PLL 1670MHz), gpu pwrlevel 0 = 835MHz
+          files: |
+            kernel/out/final/boot.img
+            kernel/out/final/Image.gz-dtb
+          fail_on_unmatched_files: true
