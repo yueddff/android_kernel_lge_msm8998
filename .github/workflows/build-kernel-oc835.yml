@@ -18,8 +18,8 @@ jobs:
       - name: Build kernel (4K EDID fix + DSH patches + GPU 835MHz OC)
         run: |
           set -e
-          git clone --depth=1 -b lineage-22.2 https://github.com/LineageOS/android_kernel_lge_msm8998.git kernel
-          cd kernel
+          git clone --depth=1 -b lineage-22.2 https://github.com/LineageOS/android_kernel_lge_msm8998.git ksrc
+          cd ksrc
           B="https://raw.githubusercontent.com/12yuedf/android_kernel_lge_msm8998/lineage-22.2"
           curl -fsSL -o /tmp/fix.patch "$B/0001-sde-hdmi-edid-drop-DCI-4K-force-UHD-3840x2160.patch"
           git apply /tmp/fix.patch
@@ -96,8 +96,8 @@ jobs:
         with:
           name: joan-4k-oc835
           path: |
-            kernel/out/final/Image.gz-dtb
-            kernel/out/final/boot.img
+            ksrc/out/final/Image.gz-dtb
+            ksrc/out/final/boot.img
           if-no-files-found: warn
 
       - name: Publish boot.img to Release
@@ -110,6 +110,6 @@ jobs:
             - DSH patches: idle-pc / nopanic / dp-idle / wlan / pld (same as pldfix)
             - GPU OC: gfx3d_clk_src 835MHz (PLL 1670MHz), gpu pwrlevel 0 = 835MHz
           files: |
-            kernel/out/final/boot.img
-            kernel/out/final/Image.gz-dtb
+            ksrc/out/final/boot.img
+            ksrc/out/final/Image.gz-dtb
           fail_on_unmatched_files: true
